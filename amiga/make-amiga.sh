@@ -1,6 +1,7 @@
 #!/bin/bash
 # The Amiga 500's system: amiga/build/amiga.adf, the boot floppy, and
 # amiga/build/apps.adf, the apps and games, for either drive once it's up.
+# And amiga/build/Amiget.lha: for a hard disk with Workbench (mkdist.py).
 #   SERCON=1    the kernel's messages on the serial port
 #   FAST=1      gzip, not zopfli (quicker to build, a little bigger)
 #   NODESK=1    no desktop: the shell
@@ -25,3 +26,4 @@ docker run --rm -e SERCON -e FAST -e NODESK -e TEST -e NUGDESK_CFLAGS -e NOAPPS 
 python3 -I amiga/mkadf.py amiga/build/amiga.adf --cmdline "$CMDLINE"
 ./amiga/mkhdf.sh --cmdline "$CMDLINE"
 [ -n "$NOAPPS" ] || python3 amiga/mkapps.py amiga/build/apps.adf Apps amiga/build/apps/*
+python3 amiga/mkdist.py amiga/build/apps/*

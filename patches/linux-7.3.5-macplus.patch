@@ -2048,10 +2048,10 @@ index 000000000..c636a9bb1
 +device_initcall(ptr_init);
 diff --git a/arch/m68k/68000/a500/romdisk.c b/arch/m68k/68000/a500/romdisk.c
 new file mode 100644
-index 000000000..f8b1631a9
+index 000000000..ee2ccc5f4
 --- /dev/null
 +++ b/arch/m68k/68000/a500/romdisk.c
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,311 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * A hard disk by the driver in its controller's ROM: an A590's scsi.device,
@@ -2061,7 +2061,9 @@ index 000000000..f8b1631a9
 + * that takes. Linux stands still meanwhile, interrupts and all.
 + *
 + * /dev/hd0 is a partition, the first with our type ("NUG\0", 0x4E554700), and
-+ * nothing outside it: the rest of the disk is AmigaDOS's. A character
++ * nothing outside it: the rest of the disk is AmigaDOS's. Or it's a file on
++ * an AmigaDOS partition, Amiget.img: the loader has looked up where its blocks
++ * are (amiga/boot/amiget.c), and only those are touched. A character
 + * device, as the floppies': no block layer in this kernel (pfs keeps the
 + * files). One buffer, in exec's memory: reads in order read ahead, writes
 + * are put together, and written after half a second at most, at fsync, and
@@ -2107,13 +2109,13 @@ index 000000000..f8b1631a9
 +    "	rts\n");
 +asmlinkage void a500_gate_call(unsigned long enter);
 +
-+static int rom_io(int cmd, unsigned int blk, unsigned int ofs, unsigned int n)
++static int rom_io_run(int cmd, unsigned int blk, unsigned int ofs, unsigned int n, unsigned int disk)
 +{
 +	unsigned long buf = g->buf;
 +	unsigned short sr;
 +
 +	g->cmd = cmd;
-+	g->off = (g->start + blk) << 9;
++	g->off = disk << 9;
 +	g->len = n << 9;
 +	g->buf = buf + (ofs << 9);
 +	sr = a500_hard_irq_save();
@@ -2128,6 +2130,45 @@ index 000000000..f8b1631a9
 +		pr_err("hd0: block %u, %u of them, %s: error %ld\n", blk, n,
 +		       cmd == CMD_READ ? "read" : "written", g->error);
 +	return -EIO;
++}
++
++/* where blk is on the disk, and how many follow it there, n at most */
++static unsigned int place(unsigned int blk, unsigned int *n)
++{
++	unsigned int lo = 0, hi = g->n_ext;
++
++	if (!hi)
++		return g->start + blk;
++	while (hi - lo > 1) {
++		unsigned int mid = (lo + hi) / 2;
++
++		if (g->ext[mid].file <= blk)
++			lo = mid;
++		else
++			hi = mid;
++	}
++	if (lo + 1 < g->n_ext)
++		*n = min(*n, g->ext[lo + 1].file - blk);
++	return g->ext[lo].disk + blk - g->ext[lo].file;
++}
++
++static int rom_io(int cmd, unsigned int blk, unsigned int ofs, unsigned int n)
++{
++	unsigned int k, disk;
++	int r;
++
++	if (cmd == CMD_UPDATE)
++		return rom_io_run(cmd, 0, 0, 0, 0);
++	if (blk >= g->blocks || n > g->blocks - blk)
++		return -EIO;
++	for (; n; n -= k, blk += k, ofs += k) {
++		k = n;
++		disk = place(blk, &k);
++		r = rom_io_run(cmd, blk, ofs, k, disk);
++		if (r)
++			return r;
++	}
++	return 0;
 +}
 +
 +static int put_out(void)
@@ -2312,8 +2353,12 @@ index 000000000..f8b1631a9
 +		return 0;
 +	room = g->bufsize >> 9;
 +	g->name[sizeof(g->name) - 1] = 0;
-+	pr_info("hd0: %s, %lu KB from block %lu, by the ROM's driver\n",
-+		g->name, g->blocks / 2, g->start);
++	if (g->n_ext)
++		pr_info("hd0: %s, %lu KB in %lu pieces, by the ROM's driver\n",
++			g->name, g->blocks / 2, g->n_ext);
++	else
++		pr_info("hd0: %s, %lu KB from block %lu, by the ROM's driver\n",
++			g->name, g->blocks / 2, g->start);
 +	register_reboot_notifier(&hd_nb);
 +	return misc_register(&hd_misc);
 +}
@@ -15145,10 +15190,10 @@ index 000000000..77f6cd2fd
 +CONFIG_NEXT_ENET=y
 diff --git a/arch/m68k/include/asm/a500.h b/arch/m68k/include/asm/a500.h
 new file mode 100644
-index 000000000..c1951aadc
+index 000000000..39a798e25
 --- /dev/null
 +++ b/arch/m68k/include/asm/a500.h
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,261 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Commodore Amiga 500 (68000, OCS chip set), no MMU: the hardware, and what
@@ -15327,6 +15372,11 @@ index 000000000..c1951aadc
 +#define A500_NBANKS	24
 +
 +#ifndef __ASSEMBLY__
++struct a500_extent {			/* blocks in a row, of a file's: */
++	unsigned int file;		/* the first, in the file */
++	unsigned int disk;		/* ...and on the disk */
++};
++
 +struct a500_gate {
 +	unsigned long enter;			/* called, interrupts off */
 +	unsigned long io, buf, bufsize;
@@ -15341,6 +15391,8 @@ index 000000000..c1951aadc
 +	unsigned long linux_start;
 +	unsigned long vec_exec[G_NVEC], vec_linux[G_NVEC];
 +	char name[36];				/* "scsi.device 0, DH1" */
++	struct a500_extent *ext;		/* a file of AmigaDOS's instead: its */
++	unsigned long n_ext;			/* blocks (start is 0); else 0 */
 +};
 +
 +struct a500_bank {

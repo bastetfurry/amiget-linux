@@ -2,8 +2,8 @@
 /*
  * Keeping exec for its disk drivers (stage2.c's part, included by it).
  *
- * If a disk that a ROM's driver runs has a partition of ours, that driver
- * is opened, exec's free memory taken with its own AllocMem (so it knows
+ * If a disk that a ROM's driver runs has a partition of ours, or Amiget has
+ * found its file on one (host.h), that driver is opened, exec's free memory taken with its own AllocMem (so it knows
  * what isn't its any more: Linux gets that, and exec goes on with what it
  * has), and Linux started through the gate (gate.S), which freezes exec and
  * can wake it. With no such partition, or a500.norom, Linux takes everything.
@@ -213,6 +213,38 @@ static void drop_servers(void)
 	rom(EXEC, -126, 0, 0, NULL, NULL);
 }
 
+/* amiget.c's file: its disk's driver opened, its blocks in the gate */
+static int try_file(void)
+{
+	static const char file[] = ", Amiget.img";
+	struct ioreq *io = (struct ioreq *)gate->io;
+	char *p = gate->name, num[12];
+	u32 u = host->unit;
+	int n, i = 0;
+
+	gate->buf = (u32)AllocMem(ROMBUF, host->memtype);
+	if (!gate->buf)
+		gate->buf = (u32)AllocMem(ROMBUF, MEMF_PUBLIC);
+	if (!gate->buf || (signed char)rom(EXEC, -444, host->unit, host->flags, host->device, io))
+		return 0;
+	for (n = 0; n < 16 && host->device[n]; n++)
+		p[n] = host->device[n];
+	p[n++] = ' ';
+	do
+		num[i++] = '0' + u % 10;
+	while ((u /= 10) && i < 5);
+	while (i)
+		p[n++] = num[--i];
+	for (i = 0; file[i]; i++)
+		p[n++] = file[i];
+	p[n] = 0;
+	gate->ext = host->ext;
+	gate->n_ext = host->n_ext;
+	gate->start = 0;
+	gate->blocks = host->blocks;
+	return 1;
+}
+
 static int nbank;
 
 static void bank(u32 from, u32 to)
@@ -252,7 +284,7 @@ static int keep_exec(void)
 	*(u8 **)(port + 28) = port + 20;
 	*(u8 **)(gate->io + 14) = port;
 	*(u16 *)(gate->io + 18) = 56;
-	if (!find_disk()) {
+	if (!(host && host->ext ? try_file() : find_disk())) {
 		if (gate->buf)
 			FreeMem((void *)gate->buf, ROMBUF);
 		FreeMem(gate, size);
@@ -268,7 +300,11 @@ static int keep_exec(void)
 
 	bank(A500_CHIP_BASE, A500_CHIP_BASE + A500_CHIP_KEEP);
 	bank(STAGE2_ADDR, S2_MEM_END);
-	bank(KERNEL_ADDR, boot.fast_end);
+	if (host) {			/* (between them: what's free, below) */
+		bank(KERNEL_ADDR, KERNEL_ADDR + ((info.kernel_mem + 4095) & ~4095u));
+		bank(rtmp, boot.fast_end);
+	} else
+		bank(KERNEL_ADDR, boot.fast_end);
 	spare = AllocMem(LEAVE, MEMF_PUBLIC);
 	for (i = 0; i < 64; i++) {
 		n = rom(EXEC, -216, 0, MEMF_LARGEST, NULL, NULL);	/* AvailMem */

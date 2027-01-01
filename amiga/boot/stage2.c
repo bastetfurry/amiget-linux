@@ -3,11 +3,12 @@
  * The Amiga loader, stage 2.
  *
  * Called with exec still running, by the boot block (boot.S: a floppy) or
- * by the AmigaDOS command (amiget.S: a file on any disk). It reads two gzip
- * streams, the kernel and its root's ROMfs, and unpacks them into the fast
- * RAM as they come, then takes over the machine: interrupts off, the kernel
- * moved to KERNEL_ADDR and the root to the trapdoor's RAM (where exec's own
- * data was till then), and the jump.
+ * by the AmigaDOS program (amiget.c: files on a hard disk). From a floppy it
+ * reads two gzip streams, the kernel and its root's ROMfs, and unpacks them
+ * into the fast RAM as they come; the program has put both there itself. Then
+ * it takes over the machine: interrupts off, the kernel moved to KERNEL_ADDR
+ * and the root to the trapdoor's RAM (where exec's own data was till then),
+ * and the jump.
  */
 #include "layout.h"
 
@@ -24,6 +25,7 @@ typedef unsigned int u32;
 static unsigned long free_mem_ptr, free_mem_end_ptr;	/* (stage2_main's) */
 #include "../../src/linux/lib/decompress_inflate.c"
 #include <asm/a500.h>
+#include "host.h"
 
 void *memcpy(void *d, const void *s, unsigned long n)
 {
@@ -64,7 +66,7 @@ __asm__(".section .entry,\"ax\"\n"
 	"1:	clr.w	(%a0)+\n"
 	"	cmp.l	#_end,%a0\n"
 	"	bcs.s	1b\n"
-	"	move.l	%a2,-(%sp)\n"		/* amiget.S's reader, or 0 */
+	"	move.l	%a2,-(%sp)\n"		/* amiget.c's struct host, or 0 */
 	"	move.l	%a1,-(%sp)\n"		/* trackdisk's request */
 	"	jsr	stage2_main\n"
 	".text\n");
@@ -105,8 +107,7 @@ struct ioreq {			/* (struct IOExtTD's start) */
 } __attribute__((packed, aligned(2)));
 
 static struct ioreq *td;
-typedef int (*reader)(u8 *to, u32 off, u32 len);	/* (amiget.S's: 0 if all came) */
-static reader file_read;
+static struct host *host;		/* (from AmigaDOS; else a floppy) */
 
 /* ---- the screen: 640 x 200, drawn by hand ---- */
 #define ROW		80
@@ -274,8 +275,6 @@ static void read_start(u32 off, u32 len)
 	pos = off;
 	total = len;
 	end_off = off + len;
-	if (file_read)
-		return;
 	bufs = (u8 *)exec_call(-198, NBUF * TRACK_BYTES, 2, NULL);	/* AllocMem, chip */
 	if (!bufs)
 		stop("There isn't enough chip memory free.");
@@ -299,27 +298,19 @@ static long fill(void *to, unsigned long n)
 	while (got < n) {
 		u32 k = n - got;
 
-		if (file_read) {
-			if (k > TRACK_BYTES)
-				k = TRACK_BYTES;
-			if (file_read((u8 *)TRACK_ADDR, pos, k))
-				stop("The file can't be read.");
-			memcpy(d + got, (u8 *)TRACK_ADDR, k);
-		} else {
-			if (!have) {
-				if (cur >= 0)
-					ask(cur);
-				cur = (cur + 1) % NBUF;
-				if ((signed char)exec_call(-474, 0, 0, &ios[cur]))	/* WaitIO */
-					stop("The disk can't be read.");
-				have = TRACK_BYTES - at;
-			}
-			if (k > have)
-				k = have;
-			memcpy(d + got, bufs + cur * TRACK_BYTES + at, k);
-			have -= k;
-			at = have ? at + k : 0;
+		if (!have) {
+			if (cur >= 0)
+				ask(cur);
+			cur = (cur + 1) % NBUF;
+			if ((signed char)exec_call(-474, 0, 0, &ios[cur]))	/* WaitIO */
+				stop("The disk can't be read.");
+			have = TRACK_BYTES - at;
 		}
+		if (k > have)
+			k = have;
+		memcpy(d + got, bufs + cur * TRACK_BYTES + at, k);
+		have -= k;
+		at = have ? at + k : 0;
 		got += k;
 		pos += k;
 		done += k;
@@ -342,19 +333,6 @@ static long flush(void *p, unsigned long n)
 static void unpack(u32 len, u32 to, const char *failed)
 {
 	left = len;
-	if (file_read && info.root_len == info.root_size) {
-		/* (a hard disk's: not packed, straight to its place -- the
-		 * unpacking is most of a minute, the disk a few seconds) */
-		while (left) {
-			u32 k = left < 0x8000 ? left : 0x8000;
-
-			if (file_read((u8 *)to, pos, k))
-				stop("The file can't be read.");
-			to += k, pos += k, done += k, left -= k;
-			bar(done, total);
-		}
-		return;
-	}
 	out = (u8 *)to;
 	malloc_ptr = 0;
 	malloc_count = 0;
@@ -489,18 +467,10 @@ static void __attribute__((noreturn, used)) from_gate(void)
 	__builtin_unreachable();
 }
 
-void stage2_main(struct ioreq *io, reader r)
+/* from the floppy: both unpacked; 1 if nothing of exec's was where they go */
+static int load(void)
 {
 	int chip, fast;
-
-	td = io;
-	file_read = r;
-	screen_on();
-	frame();
-	text(MSG_Y, "Loading");
-	find_memory();
-	if (!boot.fast_end || boot.fast_end - KERNEL_ADDR < 0x180000)
-		stop("This needs 2 MB of fast RAM at $200000 (an A590's, say).");
 
 	/*
 	 * Unpacked with exec still running (it has the drive): so not to
@@ -524,14 +494,33 @@ void stage2_main(struct ioreq *io, reader r)
 	unpack(info.kernel_len, ktmp, "The kernel can't be unpacked.");
 	unpack(info.root_len, rtmp, "The system can't be unpacked.");
 
-	if (!file_read) {		/* (the motor off) */
-		ios[0].cmd = 9;
-		ios[0].length = 0;
-		DoIO(&ios[0]);
-		FreeMem(bufs, NBUF * TRACK_BYTES);
-	}
+	ios[0].cmd = 9;			/* (the motor off) */
+	ios[0].length = 0;
+	DoIO(&ios[0]);
+	FreeMem(bufs, NBUF * TRACK_BYTES);
 	FreeMem((void *)(free_mem_end_ptr - HEAP_BYTES), HEAP_BYTES);
-	if (chip && fast) {
+	return chip && fast;
+}
+
+void stage2_main(struct ioreq *io, struct host *h)
+{
+	int ours = 1;
+
+	td = io;
+	host = h;
+	screen_on();
+	frame();
+	text(MSG_Y, "Loading");
+	find_memory();
+	if (!boot.fast_end || boot.fast_end - KERNEL_ADDR < 0x180000)
+		stop("This needs 2 MB of fast RAM at $200000 (an A590's, say).");
+	if (host) {
+		ktmp = KERNEL_ADDR;
+		rtmp = host->root;
+		bar(0x10000, 0xff00);
+	} else
+		ours = load();
+	if (ours) {
 		if (!option("a500.norom") && keep_exec()) {
 			text(MSG_Y, "Starting Linux");
 			through_gate(from_gate);

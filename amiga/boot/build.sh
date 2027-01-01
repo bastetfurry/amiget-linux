@@ -8,15 +8,20 @@ mkdir -p $T $B
 cd /amiga/boot
 ${P}gcc -m68000 -c -o $T/boot.o boot.S
 ${P}ld -Ttext=0 --oformat binary -o $B/boot.bin $T/boot.o
-${P}gcc -m68000 -c -o $T/amiget.o amiget.S
-${P}objdump -r $T/amiget.o | grep R_68K && { echo 'amiget.S: a relocation'; exit 1; }
-${P}ld -Ttext=0 --oformat binary -o $B/amiget.bin $T/amiget.o
-${P}gcc -m68000 -mno-sep-data -std=gnu11 -O2 -ffreestanding -fno-builtin -nostdlib -fno-pic \
+C="-m68000 -mno-sep-data -std=gnu11 -O2 -ffreestanding -fno-builtin -nostdlib -fno-pic \
   -mstrict-align -fno-store-merging -fno-asynchronous-unwind-tables -fms-extensions \
   -D__KERNEL__ -I$K/include -I$K/arch/m68k/include -I$KO/include -I$KO/arch/m68k/include/generated \
   -I$K/include/uapi -I$K/arch/m68k/include/uapi -I$KO/arch/m68k/include/generated/uapi \
   -include $K/include/linux/compiler-version.h -include $K/include/linux/kconfig.h \
-  -c -o $T/stage2.o stage2.c
+  -c"
+${P}gcc $C -o $T/stage2.o stage2.c
+# amiget: linked at 0, mkadf.py makes the AmigaDOS program of it and its relocations
+${P}gcc $C -fno-strict-aliasing --param=min-pagesize=0 -Wall -o $T/amiget.o amiget.c
+${P}ld -q -T amiget.ld -o $T/amiget.elf $T/amiget.o $(${P}gcc -print-libgcc-file-name) 2>&1 | grep -v RWX || true
+${P}objcopy -O binary $T/amiget.elf $B/amiget.bin
+${P}nm $T/amiget.elf | awk '/ _end$/{print $1}' > $B/amiget.rel
+${P}objdump -r -j .text $T/amiget.elf | awk '$2=="R_68K_32"{print $1} $2~/^R_68K_(16|8)$/{print "bad"}' >> $B/amiget.rel
+grep -q bad $B/amiget.rel && { echo 'amiget.c: a short relocation'; exit 1; }
 ${P}gcc -m68000 -D__KERNEL__ -D__ASSEMBLY__ -I$K/arch/m68k/include -c -o $T/gate.o gate.S
 ${P}ld -T stage2.ld -o $T/stage2.elf $T/stage2.o $T/gate.o $(${P}gcc -print-libgcc-file-name) 2>&1 | grep -v RWX || true
 ${P}objcopy -O binary $T/stage2.elf $B/stage2.bin

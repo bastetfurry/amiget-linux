@@ -46,10 +46,14 @@ def bootblock():
     return bytes(b)
 
 
-def program(code):
-    """an AmigaDOS program of position-independent code: one hunk."""
+def program(code, end, rel):
+    """an AmigaDOS program of code linked at 0: one hunk, end bytes long in
+    memory (its bss too), with the addresses at the offsets rel relocated."""
     n = (len(code) + 3) // 4
-    return struct.pack('>8I', 0x3F3, 0, 1, 0, 0, n, 0x3E9, n) + code.ljust(4 * n, b'\0') + struct.pack('>I', 0x3F2)
+    d = struct.pack('>8I', 0x3F3, 0, 1, 0, 0, (end + 3) // 4, 0x3E9, n) + code.ljust(4 * n, b'\0')
+    if rel:
+        d += struct.pack('>3I', 0x3EC, len(rel), 0) + struct.pack('>%dI' % len(rel), *rel) + bytes(4)
+    return d + struct.pack('>I', 0x3F2)
 
 
 if __name__ == '__main__':
@@ -59,7 +63,8 @@ if __name__ == '__main__':
     a.add_argument('--cmdline', default='')
     a = a.parse_args()
     if a.hd:
-        open(os.path.join(a.hd, 'Amiget'), 'wb').write(program(rd('amiget.bin')))
+        end, *rel = [int(x, 16) for x in rd('amiget.rel').split()]
+        open(os.path.join(a.hd, 'Amiget'), 'wb').write(program(rd('amiget.bin'), end, rel))
         open(os.path.join(a.hd, 'Amiget.sys'), 'wb').write(stage2(STAGE2_MAX, a.cmdline, False))
         raise SystemExit
     d = bootblock() + stage2(1024 + STAGE2_MAX, a.cmdline)

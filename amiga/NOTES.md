@@ -6,7 +6,7 @@ Developed in FS-UAE. It boots and works on a real one too (2027-01-01): an A500
 with an A590 run from 5 V and a BlueSCSI in place of its disk, its boot ROM's
 version not known.
 
-    ./amiga/make-amiga.sh            amiga/build/amiga.adf (boot), apps.adf, amiget.hdf
+    ./amiga/make-amiga.sh            amiga/build/amiga.adf (boot), apps.adf, amiget.hdf, Amiget.lha
     python3 amiga/emu.py --df0 amiga/build/amiga.adf --df1 amiga/build/apps.adf -f SCRIPT
 
 make-amiga.sh's options (SERCON, FAST, TEST, CMDLINE, ...) and emu.py's
@@ -71,7 +71,7 @@ in chip RAM for that. In FS-UAE, in ms:
 Kickstart 1.3 starts a hard disk by its controller's ROM, which reads the
 partition table (the RDB) and starts the partition's AmigaDOS: a boot block of
 our own on it isn't run. So a small AmigaDOS (OFS, which is in the ROM)
-partition, as a UEFI PC's: `Amiget` (boot/amiget.S), `Amiget.sys` (stage 2, the
+partition, as a UEFI PC's: `Amiget` (boot/amiget.c), `Amiget.sys` (stage 2, the
 kernel and the root, not packed), and an s/startup-sequence of one line.
 mkhdf.sh makes build/amiget.hdf so (needs amitools), and the two files alone,
 build/hd/, to copy onto a disk that's in use already. A bootable floppy in DF0
@@ -116,6 +116,39 @@ ACA500...), an A590's XT disk, a disk over 4 GB (our partition must be
 below 4 GB), a disk's errors.
 
     python3 amiga/emu.py --hd amiga/build/amiget.hdf --a590 ROM -f SCRIPT
+
+## From Workbench, its disk in a file (2027-01-01)
+
+build/Amiget.lha (mkdist.py): a drawer for any hard disk partition with the fast
+file system. Amiget's icon opened, the first time it asks for a size (2-31 MB:
+pfs's map has 65,000 blocks) and makes Amiget.sys (the kernel and the root, not
+packed) and Amiget.img (pfs's format, the apps on it) from Amiget.base, all of it
+gzip; from then on it starts at once. The image in the base is as small as the
+apps fit: boot/amiget.c makes its map longer and moves the block numbers.
+
+- The fast file system's data blocks are only data (the old one's have
+  checksums: refused). Amiget looks up the file's blocks by its header and
+  extension blocks, checked, and romdisk.c reads and writes only those
+  (struct a500_extent). The file's size never changes, so nor does anything of
+  the file system's.
+- The order: all read while AmigaDOS is whole; the other processes off exec's
+  lists; each file system told to flush and to leave its disk alone
+  (ACTION_FLUSH, ACTION_INHIBIT); they off the lists too; then the chip RAM
+  for the screen taken, whoever's it was. Any error before that goes back to
+  Workbench with a message.
+- The kernel's and the root's places in fast RAM have to be free: with
+  Workbench and two windows they are; with 1.5 MB in RAM: it says to close programs.
+- One way: back to Workbench by a reset.
+
+Tried in FS-UAE, Workbench 1.3, A590 ROM 7.0 (uaehf too): the files made the same
+as the build's; an image in 297 pieces read whole, the same by md5sum, then 1.2 MB
+written by pfs, the file the same read by AmigaDOS's structures; on the whole disk
+only the image's blocks changed, and six that Workbench changes by itself (the
+same without Linux). MemTotal 1,136-1,160 KB. Not tried: a real machine, other
+file systems of Kickstart 2 and later, disks over 4 GB.
+
+An .hdf made with xdftool: names with the same hash (Amiget.info, Trashcan) have
+to be written in the order of their blocks, or Workbench doesn't see one.
 
 ## Time
 
