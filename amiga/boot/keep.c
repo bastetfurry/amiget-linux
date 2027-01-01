@@ -238,7 +238,10 @@ static int try_file(void)
 	for (i = 0; file[i]; i++)
 		p[n++] = file[i];
 	p[n] = 0;
-	gate->ext = host->ext;
+	gate->ext = (void *)AllocMem(host->n_ext * sizeof(*gate->ext), MEMF_PUBLIC);
+	if (!gate->ext)			/* (where they are is Linux's soon) */
+		return 0;
+	memcpy(gate->ext, host->ext, host->n_ext * sizeof(*gate->ext));
 	gate->n_ext = host->n_ext;
 	gate->start = 0;
 	gate->blocks = host->blocks;

@@ -32,7 +32,7 @@ cp $T/stage2.elf $B/; echo "stage2: $size bytes, ends at 0x$end"
 bss=0x$(${P}nm "$1" | awk '/ __bss_start$/{print $1}')
 mem=0x$(${P}nm "$1" | awk '/ _end$/{print $1}')
 ${P}objcopy -O binary --pad-to=$bss "$1" $B/kernel.bin
-echo $((mem - 0x220000)) > $B/kernel.mem
+echo $((mem - 0x270000)) > $B/kernel.mem
 genromfs -f $B/root.romfs -d "$2" -V amiga
 gz() {	# (kept while what it's of is the same: zopfli's slow)
   local s; s=$(sha1sum < "$1"; echo "$ZOPFLI_ITER")
@@ -42,5 +42,6 @@ gz() {	# (kept while what it's of is the same: zopfli's slow)
 }
 gz $B/kernel.bin $B/kernel.gz
 gz $B/root.romfs $B/root.gz
-echo "kernel $(stat -c %s $B/kernel.bin) -> $(stat -c %s $B/kernel.gz), $((mem - 0x220000)) in RAM; root $(stat -c %s $B/root.romfs) -> $(stat -c %s $B/root.gz)"
+echo "kernel $(stat -c %s $B/kernel.bin) -> $(stat -c %s $B/kernel.gz), $((mem - 0x270000)) in RAM; root $(stat -c %s $B/root.romfs) -> $(stat -c %s $B/root.gz)"
 [ $(stat -c %s $B/root.romfs) -le $((0x80000)) ] || echo "WARNING: the root's over the trapdoor's 512 KB"
+[ $((mem + $(stat -c %s $B/root.romfs) + 8192)) -le $((0x400000)) ] || { echo "the kernel and the root are more than fits above KERNEL_ADDR"; exit 1; }

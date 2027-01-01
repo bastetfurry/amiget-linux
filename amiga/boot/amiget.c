@@ -26,6 +26,13 @@
  * have and to leave the disks alone, then they are stopped too. Only then is
  * any memory taken that isn't ours, and nothing's left that could write.
  *
+ * And then, with an image, the machine is reset, as LOADLIN threw DOS out: the
+ * kernel and the root stay where they are in the fast RAM, stage 2 and what it
+ * has to know in chip RAM that exec is told to leave alone (KickMemPtr), and
+ * Kickstart calls it (KickTagPtr) once the controllers' ROMs have set up their
+ * drivers. Nothing of AmigaDOS is there then, nor in the way. a500.direct:
+ * without the reset (as a partition's start is), its memory lost.
+ *
  * Linked at 0; mkadf.py makes the program, one hunk and its relocations.
  */
 #include "layout.h"
@@ -214,16 +221,18 @@ static int exists(const char *name)
 
 /* ---- the packed file, unpacked ---- */
 /*
- * Amiget.base: "AmigetB1", seven longs (stage 2's bytes; the kernel, the root,
- * the disk's files: packed, unpacked), and the four (mkadf.py).
+ * Amiget.base: "AmigetB2", ten longs (stage 2's bytes; the kernel, the root,
+ * the disk's files: packed, unpacked; the three's sums), and the four, each from
+ * a block's start (mkdist.py): read to odd words, with an A590's ROM, they came
+ * wrong. And gzip's own checksum isn't looked at by the unpacker.
  */
-static struct { char magic[8]; u32 s2, kgz, k, rgz, r, fgz, f; } base;
+static struct { char magic[8]; u32 s2, kgz, k, rgz, r, fgz, f, sum[3]; char pad[464]; } base;
 static u32 bf, of;			/* (files: read, written) */
 static u32 left, done, total, dots;
 static int failed;			/* 1 a read, 2 a write, 3 the packing */
 #define OBUF	0x8000
 static u8 *obuf, *to_mem;
-static u32 on;
+static u32 on, osum;
 
 static void progress(u32 n)
 {
@@ -269,6 +278,7 @@ static long flush(void *p, unsigned long n)
 		memcpy(obuf + on, s, k);
 		on += k, s += k, m -= k;
 		if (on == OBUF) {
+			osum = sum_of(obuf, on, osum);
 			put(obuf, on);
 			on = 0;
 		}
@@ -283,12 +293,12 @@ static void unpack_error(char *x)
 }
 
 /* gz bytes of the base, to the file or to mem */
-static int unpack(u32 gz, u8 *mem)
+static int unpack(u32 gz, u8 *mem, u32 sum)
 {
 	static u8 junk[64];
 
 	left = gz;
-	on = 0;
+	on = osum = 0;
 	to_mem = mem;
 	malloc_ptr = 0;
 	malloc_count = 0;
@@ -296,8 +306,12 @@ static int unpack(u32 gz, u8 *mem)
 		failed = 3;
 	while (left && !failed)
 		fill(junk, sizeof(junk));
+	if (on)
+		osum = sum_of(mem ? mem : obuf, on, osum);
 	if (!mem && on)
 		put(obuf, on);
+	if (!failed && osum != sum)
+		failed = 3;
 	return failed;
 }
 
@@ -609,6 +623,19 @@ static void stop_others(int handlers)
 	exec_(-126, 0, 0, NULL, NULL);
 }
 
+static const char *word(const char *in, const char *w)	/* (is w in it?) */
+{
+	int k;
+
+	for (; *in; in++) {
+		for (k = 0; w[k] && in[k] == w[k]; k++)
+			;
+		if (!w[k])
+			return in;
+	}
+	return NULL;
+}
+
 /*
  * from..to of the chip RAM, ours now, whoever's it was: pictures, and
  * everyone who drew in them is stopped. What of it was free, out of exec's
@@ -653,6 +680,54 @@ static void claim(u32 from, u32 to)
 	exec_(-138, 0, 0, NULL, NULL);		/* Permit */
 }
 
+/*
+ * The reset: what's to stay in exec's lists for it, and Kickstart from its
+ * start. res: stage 2's module, in its place.
+ */
+static void __attribute__((noreturn)) again(u32 res, const struct host *h)
+{
+	static const u32 keep[4] = {
+		STAGE2_ADDR, S2_MEM_END - STAGE2_ADDR, A500_CHIP_BASE, A500_CHIP_KEEP };
+	u32 *m = (u32 *)(HOST_ADDR + sizeof(*h));	/* (after it: the device's name, then these) */
+	struct host *to = (struct host *)HOST_ADDR;
+	u8 *ml;
+	int i;
+
+	*to = *h;
+	to->reset = 1;
+	to->device = (char *)m;
+	memcpy(m, disk.device, sizeof(disk.device));
+	m += sizeof(disk.device) / 4;
+	to->ext = (void *)HOST_EXT;
+	memcpy(to->ext, h->ext, h->n_ext * sizeof(*h->ext));
+	m[0] = res;				/* (the modules: one, and the end) */
+	m[1] = 0;
+	ml = (u8 *)(m + 2);			/* a MemList of two */
+	memset(ml, 0, 14);
+	ml[8] = 10;				/* NT_MEMORY */
+	W(ml, 14) = 2;
+	for (i = 0; i < 4; i++)
+		L(ml, 16 + 4 * i) = keep[i];
+
+	exec_(-120, 0, 0, NULL, NULL);		/* Disable */
+	P(EXEC, 546) = ml;			/* KickMemPtr, KickTagPtr, KickCheckSum */
+	P(EXEC, 550) = (u8 *)m;
+	L(EXEC, 554) = exec_(-612, 0, 0, NULL, NULL);	/* SumKickData */
+	exec_(-150, 0, 0, NULL, NULL);		/* SuperState */
+	/* (Commodore's own way: the jump is fetched with the reset, which
+	 * puts the ROM where the program was) */
+	__asm__ volatile ("	move.w	#0x2700,%%sr\n"
+			  "	lea	0x1000000,%%a0\n"
+			  "	sub.l	-0x14(%%a0),%%a0\n"
+			  "	move.l	4(%%a0),%%a0\n"
+			  "	subq.l	#2,%%a0\n"
+			  "	bra.s	1f\n"
+			  "	.balignw 4,0x4e71\n"
+			  "1:	reset\n"
+			  "	jmp	(%%a0)" : : : "memory");
+	__builtin_unreachable();
+}
+
 /* ---- the first time ---- */
 #define DEFAULT_MB	8
 #define MIN_MB		2
@@ -672,7 +747,7 @@ static int install(void)
 
 	bf = Open("Amiget.base", OLD);
 	if (!bf || Read(bf, &base, sizeof(base)) != sizeof(base) || L(base.magic, 0) != 0x416D6967 ||
-	    L(base.magic, 4) != 0x65744231 || base.s2 != STAGE2_MAX) {
+	    L(base.magic, 4) != 0x65744232 || base.s2 != STAGE2_MAX) {
 		say(why[3]);
 		goto out;
 	}
@@ -747,16 +822,16 @@ static int install(void)
 			failed = 1;
 		put(s2, base.s2);
 		if (!failed)
-			unpack(base.kgz, NULL);
+			unpack(base.kgz, NULL, base.sum[0]);
 		if (!failed)
-			unpack(base.rgz, NULL);
+			unpack(base.rgz, NULL, base.sum[1]);
 		Close(of);
 		of = 0;
 		if (!failed && !Rename("Amiget.new", "Amiget.sys"))
 			failed = 2;
 	}
 	if (!failed && img) {
-		if (!unpack(base.fgz, fs)) {
+		if (!unpack(base.fgz, fs, base.sum[2])) {
 			of = Open("Amiget.new", NEW);
 			if (!of)
 				failed = 2;
@@ -863,8 +938,9 @@ __attribute__((used)) int amiget_main(char *line, int len)
 		"There isn't enough memory free: please close some programs, or reset first.\n";
 	u32 lock, *info = NULL, root = 0, kmem = 0, rlen = 0, olddir = 0, fast_end = 0, sysf = 0;
 	u8 *s2 = NULL, *mh;
-	char *c, b[40];
+	char *c, *c0, b[40];
 	int i, k, opened = 0, have = 0;
+	u32 res = 0;
 
 	me = (u8 *)exec_(-294, 0, 0, NULL, NULL);	/* FindTask(0) */
 	if (!L(me, 172)) {				/* (no CLI: Workbench) */
@@ -908,11 +984,14 @@ __attribute__((used)) int amiget_main(char *line, int len)
 				info = (u32 *)(s2 + i);
 				break;
 			}
-	if (!info) {
+	for (i = 0; i < STAGE2_MAX - 32; i += 2)
+		if (W(s2, i) == 0x4AFC && L(s2, i + 2) == STAGE2_ADDR + i)
+			res = STAGE2_ADDR + i;
+	if (!info || !res) {
 		e = "Amiget.sys isn't whole.\n";
 		goto sorry;
 	}
-	c = (char *)(info + 8);			/* (the words, after what it has) */
+	c0 = c = (char *)(info + 8);			/* (the words, after what it has) */
 	k = length(c);
 	if (words[0] && k < 126) {
 		c[k++] = ' ';
@@ -932,7 +1011,12 @@ __attribute__((used)) int amiget_main(char *line, int len)
 		e = "Amiget Linux needs 2 MB of fast RAM at $200000 (an A590's, say).\n";
 		goto sorry;
 	}
-	e = nomem;
+	if (host.n_ext * sizeof(*ext) > HOST_EXT_MAX) {
+		e = "Amiget.img is in too many pieces: please copy it, and delete the old one.\n";
+		goto sorry;
+	}
+	e = "Another program is in the part of the fast RAM that Linux needs: please close\n"
+	    "some, or reset and start Amiget first.\n";
 	if (!AllocAbs(kmem, KERNEL_ADDR))
 		goto sorry;
 	have = 1;
@@ -946,11 +1030,13 @@ __attribute__((used)) int amiget_main(char *line, int len)
 	if (in_way(s2) || in_way(port) || in_way(ext) || in_way((void *)((u32)b - 0x1000)) ||
 	    in_way(&host) || in_way(amiget_main) || in_way(blk))
 		goto sorry;
-	say("Starting Amiget Linux...\n");
+	say(ext && !word(c0, "a500.direct") ? "Starting Amiget Linux: a few seconds, and a reset...\n" :
+	    "Starting Amiget Linux...\n");
 	if (!load(sysf, KERNEL_ADDR, info[3]) || !load(sysf, root, rlen)) {
 		e = "Amiget.sys can't be read, or it isn't whole.\n";
 		goto sorry;
 	}
+	host.sum = sum_of((void *)root, rlen, sum_of((void *)KERNEL_ADDR, info[3], 0));
 	Close(sysf);
 	if (opened)
 		exec_(-450, 0, 0, NULL, io);	/* CloseDevice */
@@ -966,6 +1052,8 @@ __attribute__((used)) int amiget_main(char *line, int len)
 	claim(A500_CHIP_BASE, A500_CHIP_BASE + A500_CHIP_KEEP);
 	claim(STAGE2_ADDR, S2_MEM_END);
 	memcpy((void *)STAGE2_ADDR, s2, STAGE2_MAX);
+	if (ext && !word(c0, "a500.direct"))
+		again(res, &host);
 	{
 		register void *a1 __asm__("a1") = NULL;
 		register void *a2 __asm__("a2") = &host;

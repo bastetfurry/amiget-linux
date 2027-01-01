@@ -14621,7 +14621,7 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/a500_defconfig b/arch/m68k/configs/a500_defconfig
 new file mode 100644
-index 000000000..8fdb58b14
+index 000000000..848df1c9a
 --- /dev/null
 +++ b/arch/m68k/configs/a500_defconfig
 @@ -0,0 +1,97 @@
@@ -14653,7 +14653,7 @@ index 000000000..8fdb58b14
 +# (the real sizes are the loader's: asm/a500.h)
 +CONFIG_RAMSIZE=0x400000
 +CONFIG_VECTORBASE=0x0
-+CONFIG_KERNELBASE=0x220000
++CONFIG_KERNELBASE=0x270000
 +CONFIG_NOMMU_INITIAL_TRIM_EXCESS=1
 +# CONFIG_BLOCK is not set
 +# CONFIG_BINFMT_ELF_FDPIC is not set

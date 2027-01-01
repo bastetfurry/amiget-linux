@@ -71,6 +71,33 @@ __asm__(".section .entry,\"ax\"\n"
 	"	jsr	stage2_main\n"
 	".text\n");
 
+/*
+ * A module of Kickstart's, when amiget.c has reset the machine: run after the
+ * controllers' ROMs have set up their drivers, before a disk is started from.
+ */
+extern char after_reset[];
+__asm__(".text\n"
+	"after_reset:\n"
+	"	suba.l	%a1,%a1\n"
+	"	move.l	#0x68000,%a2\n"	/* HOST_ADDR */
+	"	jmp	0x50000\n");		/* STAGE2_ADDR */
+_Static_assert(HOST_ADDR == 0x68000 && STAGE2_ADDR == 0x50000, "after_reset's");
+
+struct resident {
+	u16 match;
+	const struct resident *tag;
+	void *end;
+	u8 flags, version, type;
+	signed char pri;
+	const char *name, *id;
+	void *init;
+} __attribute__((packed, aligned(2)));
+static const struct resident module __attribute__((used)) = {
+	0x4AFC, &module, (void *)&module + sizeof(module), 1 /* cold start */, 1, 0,
+	-50,			/* (1.3: romboot.library -40, strap -60) */
+	"amiget", "amiget", after_reset
+};
+
 static volatile struct {
 	char magic[8];
 	u32 kernel_off, kernel_len;	/* (compressed) */
@@ -502,6 +529,21 @@ static int load(void)
 	return chip && fast;
 }
 
+/* after the reset: the module not there for the next one, the memory the kernel
+ * and the root are in ours, and both still as they were */
+static void after(void)
+{
+	u8 *e = EXEC;
+
+	*(u32 *)(e + 546) = *(u32 *)(e + 550) = *(u32 *)(e + 554) = 0;	/* KickMemPtr, KickTagPtr, KickCheckSum */
+	if (!AllocAbs((info.kernel_mem + 4095) & ~4095u, (void *)KERNEL_ADDR) ||
+	    !AllocAbs(boot.fast_end - rtmp, (void *)rtmp))
+		stop("Another program has the memory Linux needs. Please reset.");
+	if (sum_of((void *)rtmp, info.root_size,
+		   sum_of((void *)KERNEL_ADDR, info.kernel_len, 0)) != host->sum)
+		stop("The system didn't outlive the reset. Please reset again.");
+}
+
 void stage2_main(struct ioreq *io, struct host *h)
 {
 	int ours = 1;
@@ -517,6 +559,8 @@ void stage2_main(struct ioreq *io, struct host *h)
 	if (host) {
 		ktmp = KERNEL_ADDR;
 		rtmp = host->root;
+		if (host->reset)
+			after();
 		bar(0x10000, 0xff00);
 	} else
 		ours = load();

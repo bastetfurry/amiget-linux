@@ -17,12 +17,12 @@ commands are at the top of each.
 - Chip, 512 KB: 0x20000-0x32800 kept by the kernel (layout: asm/a500.h -- the
   copper lists, the pointer's sprites, sound, the 40 KB screen, a floppy
   track, the ROM libraries' bases, the desktop's 128-row band); the rest Linux's.
-- Fast, 2 MB at 0x200000: the kernel (at 0x220000), and programs.
+- Fast, 2 MB at 0x200000: the kernel (at 0x270000), and programs.
 - Trapdoor, 512 KB at 0xC00000: the root ROMfs, which can't outgrow it.
 
 With a hard disk of ours (below), exec stays: it has its ~60 KB in the
 trapdoor and the bottom of chip RAM, the root is in fast RAM, and Linux has
-what exec had free. MemTotal: 1,260-1,272 KB, without exec 1,444.
+what exec had free. MemTotal: 1,212-1,272 KB, without exec 1,444.
 
 ## The screen (2027-01-01)
 
@@ -136,15 +136,26 @@ apps fit: boot/amiget.c makes its map longer and moves the block numbers.
   (ACTION_FLUSH, ACTION_INHIBIT); they off the lists too; then the chip RAM
   for the screen taken, whoever's it was. Any error before that goes back to
   Workbench with a message.
-- The kernel's and the root's places in fast RAM have to be free: with
-  Workbench and two windows they are; with 1.5 MB in RAM: it says to close programs.
+- Then the machine's reset, as LOADLIN threw DOS out: the kernel and the root stay
+  in the fast RAM, stage 2 in chip RAM kept by exec's KickMemPtr, and Kickstart
+  calls it (KickTagPtr) after the controllers' ROMs and before a disk's started
+  from. Stage 2 checks the sums of both first. `a500.direct`: no reset, and
+  AmigaDOS's memory lost.
+- Amiget.base's parts start at blocks of 512 bytes: with the A590's ROM the
+  unpacking failed on a good file before that, we think by reads to odd words
+  (not looked into further). What's unpacked is checked by a sum now.
+- The kernel's and the root's places in fast RAM have to be free, or it says to
+  close programs. On a real A500 it said so with a full Workbench 1.3 and the
+  kernel at 0x220000: it's at 0x270000 since, 448 KB below it left to them.
 - One way: back to Workbench by a reset.
 
 Tried in FS-UAE, Workbench 1.3, A590 ROM 7.0 (uaehf too): the files made the same
 as the build's; an image in 297 pieces read whole, the same by md5sum, then 1.2 MB
 written by pfs, the file the same read by AmigaDOS's structures; on the whole disk
 only the image's blocks changed, and six that Workbench changes by itself (the
-same without Linux). MemTotal 1,136-1,160 KB. Not tried: a real machine, other
+same without Linux). Since the reset: the real A500's own Workbench disk, copied,
+31 MB, a file kept over a second start, its other files unchanged; MemTotal 1,344
+KB. Not tried: the reset on a real machine, other
 file systems of Kickstart 2 and later, disks over 4 GB.
 
 An .hdf made with xdftool: names with the same hash (Amiget.info, Trashcan) have

@@ -7,9 +7,10 @@ file system, and the same as build/Amiget.lha.
 
   Amiget         the program (boot/amiget.c), with an icon
   Amiget.base    what the first start makes Amiget.sys and Amiget.img from:
-                 "AmigetB1"; seven longs: stage 2's bytes; the kernel, the root,
-                 a small disk in pfs's format, each packed and unpacked; then
-                 stage 2 and the three gzip streams
+                 "AmigetB2"; ten longs: stage 2's bytes; the kernel, the root, a
+                 small disk in pfs's format, each packed and unpacked; the
+                 three's sums; then stage 2 and the three gzip streams, each
+                 from a block of 512 bytes on
 """
 import binascii, gzip, os, re, shutil, struct, sys, time
 H = os.path.dirname(os.path.abspath(__file__))
@@ -33,6 +34,18 @@ def disk(files):
             if 'no room' not in str(e):
                 raise
             n += 32
+
+
+def total(d):
+    """boot/host.h's sum_of"""
+    s = 0
+    for (v,) in struct.iter_unpack('>I', d):
+        s = ((s << 1 | s >> 31) + v) & 0xffffffff
+    return s
+
+
+def block(d):
+    return d + bytes(-len(d) % 512)
 
 
 def icon(kind, at, tool=None, types=(), window=None):
@@ -69,7 +82,8 @@ trapdoor, and a hard disk partition with the fast file system (FFS).
    takes some minutes. From then on it starts at once.
 
 Linux takes the whole machine, so save your work and close your programs
-first. To get back to Workbench, reset. Linux writes to Amiget.img and to
+first (a RAD: disk is lost). The Amiga resets once, and Linux is there instead
+of Workbench. To get back to Workbench, reset. Linux writes to Amiget.img and to
 nothing else on the disk. Don't change that file; to copy or move the
 drawer is fine, from AmigaDOS.
 
@@ -83,6 +97,7 @@ be in the way too.
 Options, in the icon's tool types (Info in Workbench's menu), as
 OPTIONS=..., or after the command in a CLI:
   a500.lace    an interlaced screen, 640 x 512 (640 x 256 otherwise)
+  a500.direct  no reset: if Linux doesn't come after it (it has less memory)
 
 This is new. Please have a backup of the disk before you try it.
 """
@@ -117,7 +132,10 @@ if __name__ == '__main__':
     k, r = len(rd('kernel.bin')), len(rd('root.romfs'))
     assert len(sy) == S2 + k + r
     fgz = gzip.compress(small, 9, mtime=0)
-    base = b'AmigetB1' + struct.pack('>7I', S2, len(kgz), k, len(rgz), r, len(fgz), len(small)) + sy[:S2] + kgz + rgz + fgz
+    kgz, rgz, fgz = block(kgz), block(rgz), block(fgz)
+    base = block(b'AmigetB2' + struct.pack('>10I', S2, len(kgz), k, len(rgz), r, len(fgz), len(small),
+                                          total(sy[S2:S2 + k]), total(sy[S2 + k:]), total(small)))
+    base += sy[:S2] + kgz + rgz + fgz
     files = [
         ('Amiget.info', icon(2, (230, 62), window=(60, 40, 420, 120))),
         ('Amiget/Amiget', rd('hd', 'Amiget')),
