@@ -90,9 +90,12 @@ drawer is fine, from AmigaDOS.
 To start over with an empty disk, delete Amiget.img (and all that's in it),
 and start Amiget again. Amiget.base has to be here for that.
 
-"There isn't enough memory free": close programs and windows, or reset and
-start Amiget before anything else. Big programs in the startup-sequence can
+If it says that the memory it needs isn't free: close programs and windows, or
+reset and start Amiget before anything else. Big programs in the startup-sequence can
 be in the way too.
+
+Copied here from Linux, Amiget may start by its icon but not in a CLI:
+"protect Amiget +e" there.
 
 Options, in the icon's tool types (Info in Workbench's menu), as
 OPTIONS=..., or after the command in a CLI:

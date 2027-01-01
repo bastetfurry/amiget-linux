@@ -681,6 +681,28 @@ static void claim(u32 from, u32 to)
 }
 
 /*
+ * Kickstart 1.3 forgets all of it at a reset with more than 512 KB of chip RAM
+ * (MaxLocMem over 0x80000: what SetPatch's r is for). But it calls ColdCapture
+ * right before it looks, a5 where to go on, 0xFC0184: two instructions there
+ * go on after the look. Its code has to be the one we know.
+ * 0: as it is; 1: by ColdCapture; -1: can't, so no reset.
+ */
+static int capture(void)
+{
+	static const u16 look[] = {	/* at 0xFC0196 */
+		0x266E, 0x003E, 0xB7FC, 0x0008, 0x0000, 0x622C,
+		0xB7FC, 0x0004, 0x0000, 0x6524, 0x286E, 0x004E };
+	int i;
+
+	if (L(EXEC, 62) <= 0x80000 || W(EXEC, 20) >= 36)
+		return 0;
+	for (i = 0; i < 12; i++)
+		if (W(0xFC0196, 2 * i) != look[i])
+			return -1;
+	return 1;
+}
+
+/*
  * The reset: what's to stay in exec's lists for it, and Kickstart from its
  * start. res: stage 2's module, in its place.
  */
@@ -709,9 +731,21 @@ static void __attribute__((noreturn)) again(u32 res, const struct host *h)
 	for (i = 0; i < 4; i++)
 		L(ml, 16 + 4 * i) = keep[i];
 
+	m = (u32 *)(ml + 32);
+	m[0] = 0x266E003E;			/* movea.l MaxLocMem(a6),a3 */
+	m[1] = 0x4EED0026;			/* jmp 0x26(a5): 0xFC01AA */
+
 	exec_(-120, 0, 0, NULL, NULL);		/* Disable */
+	if (capture() == 1) {
+		u16 sum = 0;
+
+		L(EXEC, 42) = (u32)m;		/* ColdCapture, in ExecBase's checksum */
+		for (i = 34; i < 82; i += 2)
+			sum += W(EXEC, i);
+		W(EXEC, 82) = ~sum;
+	}
 	P(EXEC, 546) = ml;			/* KickMemPtr, KickTagPtr, KickCheckSum */
-	P(EXEC, 550) = (u8 *)m;
+	P(EXEC, 550) = ml - 8;
 	L(EXEC, 554) = exec_(-612, 0, 0, NULL, NULL);	/* SumKickData */
 	exec_(-150, 0, 0, NULL, NULL);		/* SuperState */
 	/* (Commodore's own way: the jump is fetched with the reset, which
@@ -722,6 +756,7 @@ static void __attribute__((noreturn)) again(u32 res, const struct host *h)
 			  "	move.l	4(%%a0),%%a0\n"
 			  "	subq.l	#2,%%a0\n"
 			  "	bra.s	1f\n"
+			  "	nop\n"
 			  "	.balignw 4,0x4e71\n"
 			  "1:	reset\n"
 			  "	jmp	(%%a0)" : : : "memory");
@@ -1030,7 +1065,7 @@ __attribute__((used)) int amiget_main(char *line, int len)
 	if (in_way(s2) || in_way(port) || in_way(ext) || in_way((void *)((u32)b - 0x1000)) ||
 	    in_way(&host) || in_way(amiget_main) || in_way(blk))
 		goto sorry;
-	say(ext && !word(c0, "a500.direct") ? "Starting Amiget Linux: a few seconds, and a reset...\n" :
+	say(ext && !word(c0, "a500.direct") && capture() >= 0 ? "Starting Amiget Linux: a few seconds, and a reset...\n" :
 	    "Starting Amiget Linux...\n");
 	if (!load(sysf, KERNEL_ADDR, info[3]) || !load(sysf, root, rlen)) {
 		e = "Amiget.sys can't be read, or it isn't whole.\n";
@@ -1052,7 +1087,7 @@ __attribute__((used)) int amiget_main(char *line, int len)
 	claim(A500_CHIP_BASE, A500_CHIP_BASE + A500_CHIP_KEEP);
 	claim(STAGE2_ADDR, S2_MEM_END);
 	memcpy((void *)STAGE2_ADDR, s2, STAGE2_MAX);
-	if (ext && !word(c0, "a500.direct"))
+	if (ext && !word(c0, "a500.direct") && capture() >= 0)
 		again(res, &host);
 	{
 		register void *a1 __asm__("a1") = NULL;

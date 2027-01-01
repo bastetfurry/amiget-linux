@@ -141,6 +141,11 @@ apps fit: boot/amiget.c makes its map longer and moves the block numbers.
   calls it (KickTagPtr) after the controllers' ROMs and before a disk's started
   from. Stage 2 checks the sums of both first. `a500.direct`: no reset, and
   AmigaDOS's memory lost.
+- Kickstart 1.3 (0xFC0196) takes exec for invalid at a reset with more than 512 KB
+  of chip RAM, and forgets KickTagPtr: one reset, and Workbench again. In FS-UAE
+  with 1 MB of chip RAM; the real A500 did the same, if for that isn't known yet.
+  ColdCapture, called right before, goes on after the look (capture(): only with
+  the code there as we know it, else no reset).
 - Amiget.base's parts start at blocks of 512 bytes: with the A590's ROM the
   unpacking failed on a good file before that, we think by reads to odd words
   (not looked into further). What's unpacked is checked by a sum now.
@@ -155,7 +160,7 @@ written by pfs, the file the same read by AmigaDOS's structures; on the whole di
 only the image's blocks changed, and six that Workbench changes by itself (the
 same without Linux). Since the reset: the real A500's own Workbench disk, copied,
 31 MB, a file kept over a second start, its other files unchanged; MemTotal 1,344
-KB. Not tried: the reset on a real machine, other
+KB. By the reset also with 1 MB of chip RAM, with the trapdoor and without. Not tried: the reset on a real machine, other
 file systems of Kickstart 2 and later, disks over 4 GB.
 
 An .hdf made with xdftool: names with the same hash (Amiget.info, Trashcan) have
