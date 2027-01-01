@@ -72,8 +72,9 @@ def icon(kind, at, tool=None, types=(), window=None):
 
 README = """Amiget Linux for the Amiga 500 (based on Nugget Linux)
 
-It needs Kickstart 1.3, 2 MB of fast RAM (an A590's, say), 512 KB in the
-trapdoor, and a hard disk partition with the fast file system (FFS).
+It needs Kickstart 1.3, 2 MB of fast RAM (an A590's, say), 1 MB besides (512 KB
+of chip RAM and 512 KB in the trapdoor, or 1 MB of chip RAM), and a hard disk
+partition with the fast file system (FFS).
 
 1. Copy this drawer onto such a partition.
 2. Open it, and double-click Amiget.
@@ -91,8 +92,8 @@ To start over with an empty disk, delete Amiget.img (and all that's in it),
 and start Amiget again. Amiget.base has to be here for that.
 
 If it says that the memory it needs isn't free: close programs and windows, or
-reset and start Amiget before anything else. Big programs in the startup-sequence can
-be in the way too.
+reset and start Amiget before anything else. Big programs in the
+startup-sequence can be in the way too.
 
 Copied here from Linux, Amiget may start by its icon but not in a CLI:
 "protect Amiget +e" there.
